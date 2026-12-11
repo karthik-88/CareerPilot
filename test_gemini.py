@@ -3,16 +3,21 @@ import time
 
 from app.llm.gemini_client import stream_response
 
-prompt = "Explain AI agents in 3 sentences."
+
+prompt = """
+Find AI Engineer jobs in Bengaluru for freshers.
+
+Tell me what jobs are available.
+"""
+
 
 start_time = time.perf_counter()
 first_chunk_time = None
 
-print("\nGemini response:")
+print("\nCareerPilot response:\n")
 
 try:
     for chunk in stream_response(prompt):
-
         if first_chunk_time is None:
             first_chunk_time = time.perf_counter()
 
@@ -28,7 +33,10 @@ try:
             f"{first_chunk_time - start_time:.2f} seconds"
         )
 
-    print(f"Total response time: {end_time - start_time:.2f} seconds")
+    print(
+        f"Total response time: "
+        f"{end_time - start_time:.2f} seconds"
+    )
 
 except Exception as error:
     print(f"\nGemini API error: {error}")

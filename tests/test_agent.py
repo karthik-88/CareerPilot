@@ -1,0 +1,378 @@
+
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+import app.llm.agent as agent
+
+
+@pytest.fixture
+def mock_client(monkeypatch):
+    """Create a mock Gemini client."""
+
+    client = Mock()
+
+    monkeypatch.setattr(
+        agent,
+        "_get_client",
+        lambda: client
+    )
+
+    return client
+
+
+def test_agent_executes_function_call(mock_client, monkeypatch):
+    """Verify that the agent executes Gemini's requested function."""
+
+    function_call = SimpleNamespace(
+        name="search_jobs",
+        args={
+            "role": "Python Developer",
+            "location": "Bengaluru"
+        }
+    )
+
+    original_content = SimpleNamespace(
+        role="model",
+        parts=[]
+    )
+
+    first_response = SimpleNamespace(
+        function_calls=[function_call],
+        candidates=[
+            SimpleNamespace(content=original_content)
+        ]
+    )
+
+    final_response = SimpleNamespace(
+        text="Found two Python Developer jobs."
+    )
+
+    mock_client.models.generate_content.side_effect = [
+        first_response,
+        final_response
+    ]
+
+    expected_jobs = [
+        {
+            "id": 101,
+            "role": "Python Developer",
+            "company": "TechNova"
+        }
+    ]
+
+    execute_mock = Mock(return_value=expected_jobs)
+
+    monkeypatch.setattr(
+        agent,
+        "execute_tool",
+        execute_mock
+    )
+
+    result = agent.run_agent(
+        "Find Python Developer jobs in Bengaluru"
+    )
+
+    # Verify that the correct Python function was executed.
+    execute_mock.assert_called_once_with(
+        "search_jobs",
+        {
+            "role": "Python Developer",
+            "location": "Bengaluru"
+        }
+    )
+
+    # Verify that Gemini was called twice.
+    assert mock_client.models.generate_content.call_count == 2
+
+    # Verify that the fictional-data warning is included.
+    assert "fictional sample job listings" in result
+    assert "Found two Python Developer jobs." in result
+
+
+def test_agent_returns_text_when_no_function_call(mock_client):
+    """Verify that normal Gemini text is returned when no tool is requested."""
+
+    first_response = SimpleNamespace(
+        function_calls=None,
+        text="How can I help you with your job search?"
+    )
+
+    mock_client.models.generate_content.return_value = first_response
+
+    result = agent.run_agent("Hello CareerPilot")
+
+    assert result == "How can I help you with your job search?"
+
+    # Gemini should only be called once.
+    assert mock_client.models.generate_content.call_count == 1
+
+
+def test_agent_does_not_execute_tool_without_function_call(
+    mock_client,
+    monkeypatch
+):
+    """Verify that the executor is not called unnecessarily."""
+
+    first_response = SimpleNamespace(
+        function_calls=None,
+        text="Welcome to CareerPilot!"
+    )
+
+    mock_client.models.generate_content.return_value = first_response
+
+    execute_mock = Mock()
+
+    monkeypatch.setattr(
+        agent,
+        "execute_tool",
+        execute_mock
+    )
+
+    result = agent.run_agent("Hello")
+
+    assert result == "Welcome to CareerPilot!"
+    execute_mock.assert_not_called()
+
+
+def test_agent_uses_system_instruction(mock_client):
+    """Verify that the first Gemini request uses CareerPilot instructions."""
+
+    first_response = SimpleNamespace(
+        function_calls=None,
+        text="Hello!"
+    )
+
+    mock_client.models.generate_content.return_value = first_response
+
+    agent.run_agent("Hello")
+
+    call_arguments = (
+        mock_client.models.generate_content.call_args
+    )
+
+    config = call_arguments.kwargs["config"]
+
+    assert (
+        config.system_instruction
+        == agent.CAREERPILOT_SYSTEM_INSTRUCTION
+    )
+
+
+def test_agent_executes_multiple_function_calls(mock_client, monkeypatch):
+    """Verify that every function requested by Gemini is executed."""
+
+    function_calls = [
+        SimpleNamespace(
+            name="search_jobs",
+            args={
+                "role": "Python Developer",
+                "location": "Bengaluru"
+            }
+        ),
+        SimpleNamespace(
+            name="search_jobs",
+            args={
+                "role": "AI Engineer",
+                "location": "Bengaluru"
+            }
+        )
+    ]
+
+    original_content = SimpleNamespace(
+        role="model",
+        parts=[]
+    )
+
+    first_response = SimpleNamespace(
+        function_calls=function_calls,
+        candidates=[
+            SimpleNamespace(content=original_content)
+        ]
+    )
+
+    final_response = SimpleNamespace(
+        text="I found Python Developer and AI Engineer jobs."
+    )
+
+    mock_client.models.generate_content.side_effect = [
+        first_response,
+        final_response
+    ]
+
+    execute_mock = Mock(
+        side_effect=[
+            [{"id": 101, "role": "Python Developer"}],
+            [{"id": 102, "role": "AI Engineer"}]
+        ]
+    )
+
+    monkeypatch.setattr(
+        agent,
+        "execute_tool",
+        execute_mock
+    )
+
+    result = agent.run_agent("Find Python Developer and AI Engineer jobs")
+
+    # Both function calls must execute.
+    assert execute_mock.call_count == 2
+
+    # Verify both requested functions and their arguments.
+    assert execute_mock.call_args_list[0].args == (
+        "search_jobs",
+        {"role": "Python Developer", "location": "Bengaluru"}
+    )
+
+    assert execute_mock.call_args_list[1].args == (
+        "search_jobs",
+        {"role": "AI Engineer", "location": "Bengaluru"}
+    )
+
+    # Gemini should receive both function responses.
+    second_request = mock_client.models.generate_content.call_args_list[1]
+    contents = second_request.kwargs["contents"]
+
+    function_response_content = contents[2]
+
+    assert len(function_response_content.parts) == 2
+
+    # Final response must contain the fictional-data warning.
+    assert "fictional sample job listings" in result
+    assert "Python Developer and AI Engineer jobs" in result
+
+
+def test_agent_handles_tool_execution_error(mock_client, monkeypatch):
+    """Verify that tool errors are caught instead of crashing the agent."""
+
+    function_call = SimpleNamespace(
+        name="search_jobs",
+        args={
+            "role": "Python Developer",
+            "location": "Bengaluru"
+        }
+    )
+
+    original_content = SimpleNamespace(
+        role="model",
+        parts=[]
+    )
+
+    first_response = SimpleNamespace(
+        function_calls=[function_call],
+        candidates=[
+            SimpleNamespace(content=original_content)
+        ]
+    )
+
+    final_response = SimpleNamespace(
+        text="Sorry, I could not retrieve the job listings."
+    )
+
+    mock_client.models.generate_content.side_effect = [
+        first_response,
+        final_response
+    ]
+
+    execute_mock = Mock(
+        side_effect=ValueError("Database connection failed")
+    )
+
+    monkeypatch.setattr(
+        agent,
+        "execute_tool",
+        execute_mock
+    )
+
+    result = agent.run_agent("Find Python Developer jobs in Bengaluru")
+
+    assert execute_mock.call_count == 1
+
+    assert "fictional sample job listings" in result
+
+    assert "could not retrieve the job listings" in result
+
+    # Verify Gemini received the error instead of job results.
+    second_request = mock_client.models.generate_content.call_args_list[1]
+
+    function_response = second_request.kwargs["contents"][2]
+
+    assert len(function_response.parts) == 1
+
+def test_agent_continues_after_one_tool_execution_fails(
+    mock_client,
+    monkeypatch
+):
+    """Verify that one failed tool does not stop other tool calls."""
+
+    function_calls = [
+        SimpleNamespace(
+            name="search_jobs",
+            args={
+                "role": "Python Developer",
+                "location": "Bengaluru"
+            }
+        ),
+        SimpleNamespace(
+            name="search_jobs",
+            args={
+                "role": "AI Engineer",
+                "location": "Bengaluru"
+            }
+        )
+    ]
+
+    original_content = SimpleNamespace(
+        role="model",
+        parts=[]
+    )
+
+    first_response = SimpleNamespace(
+        function_calls=function_calls,
+        candidates=[
+            SimpleNamespace(content=original_content)
+        ]
+    )
+
+    final_response = SimpleNamespace(
+        text="Python Developer jobs were found, but AI Engineer search failed."
+    )
+
+    mock_client.models.generate_content.side_effect = [
+        first_response,
+        final_response
+    ]
+
+    execute_mock = Mock(
+        side_effect=[
+            [
+                {
+                    "id": 101,
+                    "role": "Python Developer",
+                    "company": "TechNova"
+                }
+            ],
+            ValueError("Database connection failed")
+        ]
+    )
+
+    monkeypatch.setattr(
+        agent,
+        "execute_tool",
+        execute_mock
+    )
+
+    result = agent.run_agent(
+        "Find Python Developer and AI Engineer jobs in Bengaluru"
+    )
+
+    assert execute_mock.call_count == 2
+
+    assert len(
+        mock_client.models.generate_content.call_args_list[1]
+        .kwargs["contents"][2].parts
+    ) == 2
+
+    assert "fictional sample job listings" in result
+    assert "Python Developer jobs were found" in result
