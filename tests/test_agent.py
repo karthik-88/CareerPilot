@@ -289,7 +289,8 @@ def test_agent_handles_tool_execution_error(mock_client, monkeypatch):
 
     assert execute_mock.call_count == 1
 
-    assert "fictional sample job listings" in result
+    assert result == "Sorry, I could not retrieve the job listings."
+    assert "fictional sample job listings" not in result
 
     assert "could not retrieve the job listings" in result
 
@@ -376,3 +377,101 @@ def test_agent_continues_after_one_tool_execution_fails(
 
     assert "fictional sample job listings" in result
     assert "Python Developer jobs were found" in result
+
+
+
+def test_agent_executes_tools_across_multiple_rounds(
+    mock_client,
+    monkeypatch
+):
+    """Verify that the agent can execute tools across separate Gemini rounds."""
+
+    first_function_call = SimpleNamespace(
+        name="search_jobs",
+        args={
+            "role": "Python Developer",
+            "location": "Bengaluru"
+        }
+    )
+
+    second_function_call = SimpleNamespace(
+        name="search_jobs",
+        args={
+            "role": "AI Engineer",
+            "location": "Bengaluru"
+        }
+    )
+
+    first_model_content = SimpleNamespace(
+        role="model",
+        parts=[]
+    )
+
+    second_model_content = SimpleNamespace(
+        role="model",
+        parts=[]
+    )
+
+    first_response = SimpleNamespace(
+        function_calls=[first_function_call],
+        candidates=[
+            SimpleNamespace(content=first_model_content)
+        ]
+    )
+
+    second_response = SimpleNamespace(
+        function_calls=[second_function_call],
+        candidates=[
+            SimpleNamespace(content=second_model_content)
+        ]
+    )
+
+    final_response = SimpleNamespace(
+        text="I found Python Developer and AI Engineer jobs."
+    )
+
+    mock_client.models.generate_content.side_effect = [
+        first_response,
+        second_response,
+        final_response
+    ]
+
+    execute_mock = Mock(
+        side_effect=[
+            [{"id": 101, "role": "Python Developer"}],
+            [{"id": 102, "role": "AI Engineer"}]
+        ]
+    )
+
+    monkeypatch.setattr(
+        agent,
+        "execute_tool",
+        execute_mock
+    )
+
+    result = agent.run_agent(
+        "Find Python Developer and AI Engineer jobs in Bengaluru"
+    )
+
+    # Both tools must execute in separate rounds.
+    assert execute_mock.call_count == 2
+
+    # Gemini must be called three times:
+    # First tool request, second tool request, final answer.
+    assert mock_client.models.generate_content.call_count == 3
+
+       # Verify the second Gemini request.
+    second_request = mock_client.models.generate_content.call_args_list[1]
+    second_history = second_request.kwargs["contents"]
+
+    assert len(second_history) == 5
+    assert len(second_history[2].parts) == 1
+
+    # Verify the third Gemini request.
+    third_request = mock_client.models.generate_content.call_args_list[2]
+    third_history = third_request.kwargs["contents"]
+
+    assert len(third_history) == 5
+    assert len(third_history[2].parts) == 1
+    assert len(third_history[4].parts) == 1
+    assert len(third_history[4].parts) == 1
