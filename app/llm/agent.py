@@ -8,7 +8,6 @@ from app.llm.tool_declarations import job_search_tool
 from app.llm.prompts import CAREERPILOT_SYSTEM_INSTRUCTION
 from app.tools.tool_executor import execute_tool
 
-
 logger = logging.getLogger(__name__)
 
 MAX_ITERATIONS = 5

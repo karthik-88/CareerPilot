@@ -475,3 +475,58 @@ def test_agent_executes_tools_across_multiple_rounds(
     assert len(third_history[2].parts) == 1
     assert len(third_history[4].parts) == 1
     assert len(third_history[4].parts) == 1
+
+def test_agent_executes_get_job_details(mock_client, monkeypatch):
+    """Verify that the agent executes the get_job_details tool."""
+
+    function_call = SimpleNamespace(
+        name="get_job_details",
+        args={"job_id": 101}
+    )
+
+    original_content = SimpleNamespace(
+        role="model",
+        parts=[]
+    )
+
+    first_response = SimpleNamespace(
+        function_calls=[function_call],
+        candidates=[
+            SimpleNamespace(content=original_content)
+        ]
+    )
+
+    final_response = SimpleNamespace(
+        text="Job 101 is a Python Developer role at TechNova."
+    )
+
+    mock_client.models.generate_content.side_effect = [
+        first_response,
+        final_response
+    ]
+
+    expected_details = {
+        "id": 101,
+        "role": "Python Developer",
+        "company": "TechNova",
+        "location": "Bengaluru"
+    }
+
+    execute_mock = Mock(return_value=expected_details)
+
+    monkeypatch.setattr(
+        agent,
+        "execute_tool",
+        execute_mock
+    )
+
+    result = agent.run_agent("Show me details of job 101")
+
+    execute_mock.assert_called_once_with(
+        "get_job_details",
+        {"job_id": 101}
+    )
+
+    assert mock_client.models.generate_content.call_count == 2
+    assert "fictional sample job listings" in result
+    assert "Python Developer role at TechNova" in result

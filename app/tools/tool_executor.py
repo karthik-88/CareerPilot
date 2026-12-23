@@ -1,14 +1,19 @@
 
 from app.tools.job_search import search_jobs
+from app.tools.job_details import get_job_details
 
 
+# Allowlist of functions Gemini is permitted to execute.
 available_tools = {
-    "search_jobs": search_jobs
+    "search_jobs": search_jobs,
+    "get_job_details": get_job_details
 }
 
-# Defines the expected arguments for each available tool.
+
+# Expected arguments for each available tool.
 required_arguments = {
-    "search_jobs": {"role", "location"}
+    "search_jobs": {"role", "location"},
+    "get_job_details": {"job_id"}
 }
 
 
@@ -43,10 +48,24 @@ def execute_tool(function_name, arguments):
     for name in expected:
         value = arguments[name]
 
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError(
-                f"Argument '{name}' must be a non-empty string"
-            )
+        if name in {"role", "location"}:
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(
+                    f"Argument '{name}' must be a non-empty string"
+                )
+
+        elif name == "job_id":
+            # bool is a subclass of int in Python,
+            # so explicitly reject boolean values.
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(
+                    "Argument 'job_id' must be an integer"
+                )
+
+            if value <= 0:
+                raise ValueError(
+                    "Argument 'job_id' must be a positive integer"
+                )
 
     # 6. Execute the approved tool.
     function = available_tools[function_name]
