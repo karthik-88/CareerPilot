@@ -24,8 +24,32 @@ search_jobs_declaration = types.FunctionDeclaration(
         required=["role", "location"]
     )
 )
+
+
+get_job_details_declaration = types.FunctionDeclaration(
+    name="get_job_details",
+    description=(
+        "Retrieve complete information about one job "
+        "from the fictional sample job dataset using its job ID. "
+        "Use this when the user asks for details about a specific job. "
+        "The results are test data, not real vacancies."
+    ),
+    parameters=types.Schema(
+        type=types.Type.OBJECT,
+        properties={
+            "job_id": types.Schema(
+                type=types.Type.INTEGER,
+                description="Unique ID of the job, such as 101"
+            )
+        },
+        required=["job_id"]
+    )
+)
+
+
 job_search_tool = types.Tool(
     function_declarations=[
-        search_jobs_declaration
+        search_jobs_declaration,
+        get_job_details_declaration
     ]
 )

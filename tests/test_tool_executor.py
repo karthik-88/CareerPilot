@@ -72,3 +72,60 @@ def test_location_cannot_be_empty():
             "search_jobs",
             {"role": "Python Developer", "location": ""}
         )
+
+def test_execute_valid_job_details_tool():
+    result = execute_tool(
+        "get_job_details",
+        {"job_id": 101}
+    )
+
+    assert result["id"] == 101
+    assert result["role"] == "Python Developer"
+    assert result["company"] == "TechNova"
+    assert result["location"] == "Bengaluru"
+
+
+def test_job_details_missing_job_id():
+    with pytest.raises(
+        ValueError,
+        match="Missing required arguments: job_id"
+    ):
+        execute_tool("get_job_details", {})
+
+
+def test_job_details_unexpected_argument():
+    with pytest.raises(
+        ValueError,
+        match="Unexpected arguments: salary"
+    ):
+        execute_tool(
+            "get_job_details",
+            {"job_id": 101, "salary": 100000}
+        )
+
+
+@pytest.mark.parametrize(
+    "job_id",
+    ["101", True, 101.5, None]
+)
+def test_job_id_must_be_integer(job_id):
+    with pytest.raises(
+        ValueError,
+        match="Argument 'job_id' must be an integer"
+    ):
+        execute_tool(
+            "get_job_details",
+            {"job_id": job_id}
+        )
+
+
+@pytest.mark.parametrize("job_id", [0, -1])
+def test_job_id_must_be_positive(job_id):
+    with pytest.raises(
+        ValueError,
+        match="Argument 'job_id' must be a positive integer"
+    ):
+        execute_tool(
+            "get_job_details",
+            {"job_id": job_id}
+        )
