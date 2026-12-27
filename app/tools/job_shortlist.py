@@ -1,39 +1,68 @@
+from app.data.store import connect
 from app.tools.job_details import get_job_details
+from app.tools.errors import ResourceNotFoundError
 
-shortlist = []
+LOCAL_USER_ID = "local"
 
 
-def add_to_shortlist(job_id):
-
-    # Validate that the job exists
+def add_to_shortlist(job_id: int, user_id: str = LOCAL_USER_ID) -> str:
     get_job_details(job_id)
 
-    # Prevent duplicate entries
-    if job_id in shortlist:
-        return "Job already shortlisted"
+    with connect() as connection:
+        cursor = connection.execute(
+            """
+            INSERT OR IGNORE INTO shortlist_entries (user_id, job_id)
+            VALUES (?, ?)
+            """,
+            (user_id, job_id),
+        )
 
-    # Add job ID
-    shortlist.append(job_id)
+    if cursor.rowcount == 0:
+        return "Job already shortlisted"
 
     return "Job added successfully"
 
-def view_shortlist():
 
-    results = []
+def view_shortlist(user_id: str = LOCAL_USER_ID) -> list[dict]:
+    with connect() as connection:
+        rows = connection.execute(
+            """
+            SELECT job_id FROM shortlist_entries
+            WHERE user_id = ?
+            ORDER BY created_at, rowid
+            """,
+            (user_id,),
+        ).fetchall()
 
-    for job_id in shortlist:
-        job = get_job_details(job_id)
-        results.append(job)
+    return [get_job_details(row["job_id"]) for row in rows]
 
-    return results
 
-def remove_from_shortlist(job_id):
+def remove_from_shortlist(
+    job_id: int,
+    user_id: str = LOCAL_USER_ID,
+) -> str:
     get_job_details(job_id)
 
-    if job_id not in shortlist:
-        return "Job not found in shortlist"
+    with connect() as connection:
+        cursor = connection.execute(
+            """
+            DELETE FROM shortlist_entries
+            WHERE user_id = ? AND job_id = ?
+            """,
+            (user_id, job_id),
+        )
 
-    shortlist.remove(job_id)
+    if cursor.rowcount == 0:
+        raise ResourceNotFoundError(
+            f"Job {job_id} is not in the shortlist."
+        )
 
     return "Job removed successfully"
 
+
+def clear_shortlist(user_id: str = LOCAL_USER_ID) -> None:
+    with connect() as connection:
+        connection.execute(
+            "DELETE FROM shortlist_entries WHERE user_id = ?",
+            (user_id,),
+        )

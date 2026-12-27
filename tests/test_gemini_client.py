@@ -158,3 +158,27 @@ def test_generate_response_propagates_api_error(monkeypatch):
 
     with pytest.raises(RuntimeError, match="Gemini API error"):
         gemini_client.generate_response("Hello")
+
+
+def test_get_client_uses_configured_timeout(monkeypatch):
+    captured = {}
+
+    def mock_client(**kwargs):
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(gemini_client, "client", None)
+    monkeypatch.setattr(gemini_client.genai, "Client", mock_client)
+    monkeypatch.setenv("CAREERPILOT_GEMINI_TIMEOUT_MS", "15000")
+
+    gemini_client._get_client()
+
+    assert captured["http_options"].timeout == 15000
+
+
+def test_get_client_rejects_invalid_timeout(monkeypatch):
+    monkeypatch.setattr(gemini_client, "client", None)
+    monkeypatch.setenv("CAREERPILOT_GEMINI_TIMEOUT_MS", "not-a-number")
+
+    with pytest.raises(RuntimeError, match="must be an integer"):
+        gemini_client._get_client()

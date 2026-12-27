@@ -1,0 +1,2 @@
+class ResourceNotFoundError(ValueError):
+    pass

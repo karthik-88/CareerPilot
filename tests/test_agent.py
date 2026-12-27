@@ -266,14 +266,7 @@ def test_agent_handles_tool_execution_error(mock_client, monkeypatch):
         ]
     )
 
-    final_response = SimpleNamespace(
-        text="Sorry, I could not retrieve the job listings."
-    )
-
-    mock_client.models.generate_content.side_effect = [
-        first_response,
-        final_response
-    ]
+    mock_client.models.generate_content.return_value = first_response
 
     execute_mock = Mock(
         side_effect=ValueError("Database connection failed")
@@ -289,17 +282,12 @@ def test_agent_handles_tool_execution_error(mock_client, monkeypatch):
 
     assert execute_mock.call_count == 1
 
-    assert result == "Sorry, I could not retrieve the job listings."
+    assert result == (
+        "I couldn't complete one or more requested actions because "
+        "a tool failed. No unverified results are being reported."
+    )
     assert "fictional sample job listings" not in result
-
-    assert "could not retrieve the job listings" in result
-
-    # Verify Gemini received the error instead of job results.
-    second_request = mock_client.models.generate_content.call_args_list[1]
-
-    function_response = second_request.kwargs["contents"][2]
-
-    assert len(function_response.parts) == 1
+    assert mock_client.models.generate_content.call_count == 1
 
 def test_agent_continues_after_one_tool_execution_fails(
     mock_client,
@@ -336,14 +324,7 @@ def test_agent_continues_after_one_tool_execution_fails(
         ]
     )
 
-    final_response = SimpleNamespace(
-        text="Python Developer jobs were found, but AI Engineer search failed."
-    )
-
-    mock_client.models.generate_content.side_effect = [
-        first_response,
-        final_response
-    ]
+    mock_client.models.generate_content.return_value = first_response
 
     execute_mock = Mock(
         side_effect=[
@@ -370,13 +351,8 @@ def test_agent_continues_after_one_tool_execution_fails(
 
     assert execute_mock.call_count == 2
 
-    assert len(
-        mock_client.models.generate_content.call_args_list[1]
-        .kwargs["contents"][2].parts
-    ) == 2
-
-    assert "fictional sample job listings" in result
-    assert "Python Developer jobs were found" in result
+    assert mock_client.models.generate_content.call_count == 1
+    assert "No unverified results" in result
 
 
 
@@ -530,3 +506,51 @@ def test_agent_executes_get_job_details(mock_client, monkeypatch):
     assert mock_client.models.generate_content.call_count == 2
     assert "fictional sample job listings" in result
     assert "Python Developer role at TechNova" in result
+
+
+def test_agent_stops_at_total_tool_call_limit(mock_client, monkeypatch):
+    function_calls = [
+        SimpleNamespace(name="view_shortlist", args={})
+        for _ in range(agent.MAX_TOOL_CALLS + 1)
+    ]
+    first_response = SimpleNamespace(
+        function_calls=function_calls,
+        candidates=[
+            SimpleNamespace(content=SimpleNamespace(role="model", parts=[]))
+        ],
+    )
+    mock_client.models.generate_content.return_value = first_response
+    execute_mock = Mock(return_value=[])
+    monkeypatch.setattr(agent, "execute_tool", execute_mock)
+
+    result = agent.run_agent("Show my shortlist")
+
+    assert execute_mock.call_count == agent.MAX_TOOL_CALLS
+    assert "safe tool-execution limit" in result
+
+
+def test_agent_passes_user_scope_to_shortlist_tools(mock_client, monkeypatch):
+    function_call = SimpleNamespace(
+        name="view_shortlist",
+        args={},
+    )
+    first_response = SimpleNamespace(
+        function_calls=[function_call],
+        candidates=[
+            SimpleNamespace(content=SimpleNamespace(role="model", parts=[]))
+        ],
+    )
+    mock_client.models.generate_content.side_effect = [
+        first_response,
+        SimpleNamespace(text="Your shortlist is empty."),
+    ]
+    execute_mock = Mock(return_value=[])
+    monkeypatch.setattr(agent, "execute_tool", execute_mock)
+
+    agent.run_agent("Show my shortlist", user_id="user-123")
+
+    execute_mock.assert_called_once_with(
+        "view_shortlist",
+        {},
+        user_id="user-123",
+    )

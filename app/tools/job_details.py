@@ -1,5 +1,6 @@
 
 from app.data.sample_jobs import jobs
+from app.tools.errors import ResourceNotFoundError
 
 
 def get_job_details(job_id):
@@ -9,4 +10,4 @@ def get_job_details(job_id):
         if job["id"] == job_id:
             return job
 
-    raise ValueError(f"Job with ID {job_id} not found")
+    raise ResourceNotFoundError(f"Job with ID {job_id} not found")
