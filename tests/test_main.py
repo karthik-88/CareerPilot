@@ -2,13 +2,13 @@
 import pytest
 
 from app.main import main
-from app.tools.job_shortlist import shortlist
+from app.tools.job_shortlist import clear_shortlist
 
 @pytest.fixture(autouse=True)
 def reset_shortlist():
-    shortlist.clear()
+    clear_shortlist()
     yield
-    shortlist.clear()
+    clear_shortlist()
 
 def run_cli(monkeypatch, capsys, inputs):
     simulated_inputs = iter(inputs)
@@ -183,7 +183,7 @@ def test_remove_job_not_in_shortlist(monkeypatch, capsys):
         ["5", "102", "6"]
     )
 
-    assert "Job not found in shortlist" in output
+    assert "not in the shortlist" in output
 
 
 def test_remove_invalid_job_id(monkeypatch, capsys):

@@ -1,5 +1,5 @@
 
-from app.data.sample_jobs import jobs
+from app.data.job_repository import list_jobs
 
 
 def search_jobs(role, location):
@@ -13,7 +13,7 @@ def search_jobs(role, location):
     location = location.strip()
     results = []
 
-    for job in jobs:
+    for job in list_jobs():
         role_matches = role.lower() in job["role"].lower()
         location_matches = location.lower() in job["location"].lower()
 

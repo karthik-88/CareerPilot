@@ -3,17 +3,31 @@ import logging
 
 from google.genai import types
 
-from app.llm.gemini_client import _get_client
+from app.llm.gemini_client import _get_client, get_model_name
 from app.llm.tool_declarations import job_search_tool
 from app.llm.prompts import CAREERPILOT_SYSTEM_INSTRUCTION
+from app.data.job_repository import job_data_mode
 from app.tools.tool_executor import execute_tool
 
 logger = logging.getLogger(__name__)
 
 MAX_ITERATIONS = 5
+MAX_TOOL_CALLS = 10
 
 
-def run_agent(prompt):
+def _job_data_notice():
+    if job_data_mode() == "demo":
+        return (
+            "NOTE: These are fictional sample job listings for testing "
+            "purposes only. They are not real vacancies.\n\n"
+        )
+    return (
+        "NOTE: These listings come from public job boards. Verify current "
+        "availability and details on the employer's job page.\n\n"
+    )
+
+
+def run_agent(prompt, *, user_id=None, history=None):
 
     # Validate the user's prompt before initializing Gemini.
     if not isinstance(prompt, str) or not prompt.strip():
@@ -26,19 +40,27 @@ def run_agent(prompt):
     # Store the complete conversation.
     conversation_history = [
         types.Content(
-            role="user",
-            parts=[types.Part.from_text(text=prompt)]
+            role="model" if message["role"] == "assistant" else "user",
+            parts=[types.Part.from_text(text=message["content"])],
         )
+        for message in (history or [])
     ]
+    conversation_history.append(
+        types.Content(
+            role="user",
+            parts=[types.Part.from_text(text=prompt)],
+        )
+    )
 
-    # Track whether a tool was successfully executed.
     tool_executed = False
+    tool_failed = False
+    tool_call_count = 0
+    limit_reached = False
 
-    # Allow Gemini to request tools over multiple rounds.
-    for iteration in range(MAX_ITERATIONS):
+    for _ in range(MAX_ITERATIONS):
 
         response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
+            model=get_model_name(),
             contents=conversation_history,
             config=types.GenerateContentConfig(
                 system_instruction=CAREERPILOT_SYSTEM_INSTRUCTION,
@@ -62,11 +84,7 @@ def run_agent(prompt):
             )
 
             if tool_executed:
-                return (
-                    "NOTE: These are fictional sample job listings "
-                    "for testing purposes only. They are not real vacancies.\n\n"
-                    + final_text
-                )
+                return _job_data_notice() + final_text
 
             return final_text
 
@@ -96,18 +114,39 @@ def run_agent(prompt):
             function_name = function_call.name
             arguments = function_call.args
 
+            if tool_call_count >= MAX_TOOL_CALLS:
+                limit_reached = True
+                tool_result = {
+                    "error": (
+                        "The request exceeded the tool-call limit. "
+                        "Do not claim unexecuted actions were completed."
+                    )
+                }
+                function_response_parts.append(
+                    types.Part.from_function_response(
+                        name=function_name,
+                        response={"result": tool_result},
+                    )
+                )
+                continue
+
+            tool_call_count += 1
             logger.info("Function selected: %s", function_name)
-            logger.debug("Function arguments: %s", arguments)
 
             try:
-                tool_result = execute_tool(
-                    function_name,
-                    arguments
-                )
+                if user_id is None:
+                    tool_result = execute_tool(function_name, arguments)
+                else:
+                    tool_result = execute_tool(
+                        function_name,
+                        arguments,
+                        user_id=user_id,
+                    )
 
                 tool_executed = True
 
             except Exception:
+                tool_failed = True
                 logger.exception(
                     "Tool execution failed: %s",
                     function_name
@@ -136,6 +175,15 @@ def run_agent(prompt):
 
             function_response_parts.append(function_response)
 
+        if tool_failed:
+            return (
+                "I couldn't complete one or more requested actions because "
+                "a tool failed. No unverified results are being reported."
+            )
+
+        if limit_reached:
+            break
+
         # Preserve all tool responses in conversation history.
         conversation_history.append(
             types.Content(
@@ -144,17 +192,17 @@ def run_agent(prompt):
             )
         )
 
-    # Stop safely if the iteration limit is reached.
     limit_message = (
-        "I reached the maximum number of tool-execution rounds "
-        "and couldn't complete the request. Please try again."
+        "I reached the safe tool-execution limit and couldn't complete "
+        "the request. Please narrow it and try again."
+        if limit_reached
+        else (
+            "I reached the maximum number of tool-execution rounds "
+            "and couldn't complete the request. Please try again."
+        )
     )
 
     if tool_executed:
-        return (
-            "NOTE: These are fictional sample job listings "
-            "for testing purposes only. They are not real vacancies.\n\n"
-            + limit_message
-        )
+        return _job_data_notice() + limit_message
 
     return limit_message

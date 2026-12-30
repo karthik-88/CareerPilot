@@ -3,18 +3,18 @@ import pytest
 
 from app.tools.job_shortlist import (
     add_to_shortlist,
+    clear_shortlist,
     view_shortlist,
     remove_from_shortlist,
-    shortlist
 )
 
 
 # Reset the shortlist before and after every test
 @pytest.fixture(autouse=True)
 def reset_shortlist():
-    shortlist.clear()
+    clear_shortlist()
     yield
-    shortlist.clear()
+    clear_shortlist()
 
 
 # 1. Test adding a valid job
@@ -22,7 +22,7 @@ def test_add_valid_job():
     result = add_to_shortlist(101)
 
     assert result == "Job added successfully"
-    assert shortlist == [101]
+    assert [job["id"] for job in view_shortlist()] == [101]
 
 
 # 2. Test preventing duplicate jobs
@@ -32,7 +32,7 @@ def test_prevent_duplicate_job():
     result = add_to_shortlist(101)
 
     assert result == "Job already shortlisted"
-    assert shortlist == [101]
+    assert [job["id"] for job in view_shortlist()] == [101]
 
 
 # 3. Test adding a non-existent job
@@ -40,7 +40,7 @@ def test_add_nonexistent_job():
     with pytest.raises(ValueError, match="not found"):
         add_to_shortlist(999)
 
-    assert shortlist == []
+    assert view_shortlist() == []
 
 
 # 4. Test viewing an empty shortlist
@@ -71,17 +71,17 @@ def test_remove_existing_job():
     result = remove_from_shortlist(104)
 
     assert result == "Job removed successfully"
-    assert shortlist == [101]
+    assert [job["id"] for job in view_shortlist()] == [101]
 
 
 # 7. Test removing a job that isn't shortlisted
 def test_remove_job_not_in_shortlist():
     add_to_shortlist(101)
 
-    result = remove_from_shortlist(102)
+    with pytest.raises(ValueError, match="not in the shortlist"):
+        remove_from_shortlist(102)
 
-    assert result == "Job not found in shortlist"
-    assert shortlist == [101]
+    assert [job["id"] for job in view_shortlist()] == [101]
 
 def test_add_invalid_job_id():
     with pytest.raises(ValueError, match="positive integer"):

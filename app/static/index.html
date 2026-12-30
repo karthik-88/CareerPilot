@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta
+      name="description"
+      content="Browse job listings, manage a shortlist, chat, and analyze a resume."
+    >
+    <title>CareerPilot</title>
+    <link rel="stylesheet" href="/static/styles.css">
+    <script src="/static/app.js" defer></script>
+  </head>
+  <body>
+    <header class="site-header">
+      <a class="brand" href="/app" aria-label="CareerPilot home">
+        <span class="brand-mark" aria-hidden="true">C</span>
+        <span>CareerPilot</span>
+      </a>
+      <a class="docs-link" href="/docs">API docs</a>
+    </header>
+
+    <main>
+      <section class="hero">
+        <p class="eyebrow">Your next step, made clearer</p>
+        <h1>Find work that fits.</h1>
+        <p id="data-notice" class="hero-copy">
+          Browse roles, save a shortlist, and get help planning your search.
+        </p>
+      </section>
+
+      <section class="panel connection-panel" aria-labelledby="connection-title">
+        <div>
+          <p class="eyebrow">Private features</p>
+          <h2 id="connection-title">Sign in to CareerPilot</h2>
+          <p class="muted">
+            Sign in with your organization's identity provider, or use an
+            operator-issued token when one is configured.
+          </p>
+        </div>
+        <form id="api-server-form" class="api-server-form">
+          <label for="api-server-url">API server URL</label>
+          <div class="token-row">
+            <input
+              id="api-server-url"
+              name="api-server-url"
+              type="url"
+              inputmode="url"
+              autocomplete="url"
+              placeholder="https://your-careerpilot-api.example"
+              required
+            >
+            <button type="submit">Use server</button>
+          </div>
+          <p id="api-server-status" class="status" role="status" aria-live="polite">
+            Set the HTTPS URL of your CareerPilot API.
+          </p>
+        </form>
+        <p><a id="oidc-login-link" href="/auth/login" hidden>Sign in with your identity provider</a></p>
+        <form id="token-form" class="token-form">
+          <label for="api-token">API token (legacy / development)</label>
+          <div class="token-row">
+            <input
+              id="api-token"
+              name="token"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Paste your token"
+              required
+            >
+            <button type="submit">Connect</button>
+          </div>
+          <button id="disconnect-button" class="link-button" type="button" hidden>
+            Disconnect
+          </button>
+          <p id="token-status" class="status" role="status" aria-live="polite">
+            Sign in to use your shortlist, chat, and resume analysis.
+          </p>
+        </form>
+      </section>
+
+      <section class="panel" aria-labelledby="jobs-title">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Explore</p>
+            <h2 id="jobs-title">Browse jobs</h2>
+          </div>
+        </div>
+        <form id="job-filter-form" class="filter-grid">
+          <label>
+            Role
+            <input name="role" type="search" placeholder="e.g. Python Developer">
+          </label>
+          <label>
+            Location
+            <input name="location" type="search" placeholder="e.g. Bengaluru">
+          </label>
+          <label>
+            Experience
+            <input name="experience" type="search" placeholder="e.g. 0-1 years">
+          </label>
+          <label>
+            Skills
+            <input name="skills" type="search" placeholder="Python, SQL">
+          </label>
+          <label>
+            Work mode
+            <select name="remote">
+              <option value="">Any</option>
+              <option value="true">Remote</option>
+              <option value="false">On-site</option>
+            </select>
+          </label>
+          <div class="filter-actions">
+            <button type="submit">Search jobs</button>
+            <button id="clear-filters" class="button-secondary" type="button">
+              Clear
+            </button>
+          </div>
+        </form>
+        <p id="job-status" class="status" role="status" aria-live="polite"></p>
+        <div id="job-results" class="card-grid" aria-live="polite"></div>
+      </section>
+
+      <div class="feature-grid">
+        <section class="panel" aria-labelledby="shortlist-title">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">Keep track</p>
+              <h2 id="shortlist-title">Your shortlist</h2>
+            </div>
+            <button
+              id="refresh-shortlist"
+              class="button-secondary compact-button"
+              type="button"
+              data-auth-required
+              disabled
+            >
+              Refresh
+            </button>
+          </div>
+          <p id="shortlist-status" class="status" role="status" aria-live="polite">
+            Connect your token to view saved jobs.
+          </p>
+          <div id="shortlist-results" class="stack"></div>
+        </section>
+
+        <section class="panel" aria-labelledby="resume-title">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">Make your experience count</p>
+              <h2 id="resume-title">Resume match</h2>
+            </div>
+          </div>
+          <p class="muted">
+            Analyze a text-based PDF (up to 5 MB). The resume is not saved.
+          </p>
+          <form id="resume-form" class="resume-form">
+            <label for="resume-file">PDF resume</label>
+            <input
+              id="resume-file"
+              name="file"
+              type="file"
+              accept="application/pdf,.pdf"
+              required
+            >
+            <button type="submit" data-auth-required disabled>
+              Analyze resume
+            </button>
+          </form>
+          <p id="resume-status" class="status" role="status" aria-live="polite"></p>
+          <div id="resume-results" class="stack"></div>
+        </section>
+      </div>
+
+      <section class="panel chat-panel" aria-labelledby="chat-title">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Get some guidance</p>
+            <h2 id="chat-title">CareerPilot chat</h2>
+          </div>
+          <button
+            id="delete-conversation"
+            class="button-secondary compact-button"
+            type="button"
+            data-auth-required
+            disabled
+          >
+            Delete conversation
+          </button>
+        </div>
+        <p class="muted">
+          Ask for help exploring roles or planning your next career step.
+        </p>
+        <div id="chat-messages" class="chat-messages" aria-live="polite">
+          <p class="empty-state">Connect your token to start a conversation.</p>
+        </div>
+        <form id="chat-form" class="chat-form">
+          <label class="visually-hidden" for="chat-prompt">Your message</label>
+          <textarea
+            id="chat-prompt"
+            name="prompt"
+            rows="3"
+            maxlength="5000"
+            placeholder="What would you like help with?"
+            required
+            data-auth-required
+            disabled
+          ></textarea>
+          <button type="submit" data-auth-required disabled>Send message</button>
+        </form>
+        <p id="chat-status" class="status" role="status" aria-live="polite"></p>
+      </section>
+    </main>
+
+    <footer>
+      <p>CareerPilot is a demo assistant. Always verify listings and advice.</p>
+    </footer>
+  </body>
+</html>
