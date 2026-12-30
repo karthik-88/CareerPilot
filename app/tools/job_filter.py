@@ -1,7 +1,7 @@
 
 import re
 
-from app.data.sample_jobs import jobs
+from app.data.job_repository import list_jobs
 
 
 _EXPERIENCE_RANGE = re.compile(
@@ -37,7 +37,7 @@ def filter_jobs(
     skills=None,
     remote=None
 ):
-    """Filter fictional sample jobs using optional criteria."""
+    """Filter the configured job catalog using optional criteria."""
 
     if role is not None and (
         not isinstance(role, str) or not role.strip()
@@ -71,7 +71,7 @@ def filter_jobs(
 
     results = []
 
-    for job in jobs:
+    for job in list_jobs():
         if role and role.strip().casefold() not in job["role"].casefold():
             continue
 

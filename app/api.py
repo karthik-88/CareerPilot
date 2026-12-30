@@ -1,18 +1,41 @@
 import logging
 import os
+import secrets
+from pathlib import Path
+from time import perf_counter
 from typing import Annotated
 from uuid import UUID, uuid4
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
+from fastapi import (
+    APIRouter,
+    Depends,
+    FastAPI,
+    File,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from authlib.integrations.starlette_client import OAuth, OAuthError
+from prometheus_client import CONTENT_TYPE_LATEST
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from starlette.middleware.sessions import SessionMiddleware
 
-from app.auth import configured_api_keys, get_current_user
-from app.data.sample_jobs import jobs
-from app.data.store import connect, database_path
-from app.rate_limit import enforce_chat_rate_limit
+from app.auth import (
+    authentication_is_configured,
+    configured_api_keys,
+    get_current_user,
+    oidc_settings,
+)
+from app.auth_oidc import oidc_user_id
+from app.data.job_repository import job_data_mode, list_jobs
+from app.data.store import clear_user_data, database_check, database_path
+from app.rate_limit import enforce_chat_rate_limit, rate_limit_backend_ready
 from app.tools.chat_history import (
     conversation_exists,
     delete_conversation,
@@ -27,13 +50,27 @@ from app.tools.job_shortlist import (
     remove_from_shortlist,
     view_shortlist,
 )
+from app.tools.job_matcher import match_jobs
+from app.tools.resume_parser import ResumeParsingError, extract_text_from_pdf
+from app.tools.skill_extractor import extract_skills
 from app.llm.agent import run_agent
+from app.middleware import RequestBodyLimitMiddleware
+from app.observability import (
+    configure_logging,
+    new_request_id,
+    prometheus_response_body,
+    record_request,
+    request_id_context,
+    route_template,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
-DATA_MODE = "demo"
-DEMO_DATA_NOTICE = (
-    "Listings are fictional sample data, not real vacancies."
+MAX_RESUME_UPLOAD_BYTES = 5 * 1024 * 1024
+DEMO_DATA_NOTICE = "Listings are fictional sample data, not real vacancies."
+LIVE_DATA_NOTICE = (
+    "Listings are sourced from public job boards. Verify availability and "
+    "details on the employer's job page."
 )
 
 
@@ -45,6 +82,8 @@ class JobFilterRequest(BaseModel):
     experience: str | None = None
     skills: list[str] | None = None
     remote: bool | None = None
+    limit: int = Field(default=50, ge=1, le=100)
+    offset: int = Field(default=0, ge=0)
 
 
 class ChatRequest(BaseModel):
@@ -103,6 +142,88 @@ def handle_tool_error(error: ValueError) -> None:
     raise HTTPException(status_code=status_code, detail=str(error))
 
 
+@router.get("/")
+def root():
+    return {
+        "application": "CareerPilot API",
+        "docs": "/docs",
+        "health": "/health",
+    }
+
+
+@router.get("/auth/status")
+def authentication_status(request: Request):
+    return {"oidc_enabled": request.app.state.oidc_settings is not None}
+
+
+@router.get("/auth/login", include_in_schema=False)
+async def oidc_login(request: Request):
+    oauth = request.app.state.oauth
+    settings = request.app.state.oidc_settings
+    if oauth is None or settings is None:
+        raise HTTPException(status_code=404, detail="OIDC login is not configured.")
+    redirect_uri = os.environ.get("CAREERPILOT_OIDC_REDIRECT_URI")
+    if not redirect_uri:
+        redirect_uri = str(request.url_for("oidc_callback"))
+    return await oauth.careerpilot.authorize_redirect(request, redirect_uri)
+
+
+@router.get("/auth/callback", name="oidc_callback", include_in_schema=False)
+async def oidc_callback(request: Request):
+    oauth = request.app.state.oauth
+    settings = request.app.state.oidc_settings
+    if oauth is None or settings is None:
+        raise HTTPException(status_code=404, detail="OIDC login is not configured.")
+    try:
+        token = await oauth.careerpilot.authorize_access_token(request)
+    except OAuthError as error:
+        logger.warning("OIDC authorization callback failed: %s", error.error)
+        raise HTTPException(
+            status_code=401,
+            detail="Identity provider sign-in failed.",
+        ) from error
+
+    userinfo = token.get("userinfo")
+    subject = userinfo.get("sub") if userinfo else None
+    if not isinstance(subject, str) or not subject:
+        logger.error("OIDC callback returned no subject claim.")
+        raise HTTPException(status_code=401, detail="Identity response is invalid.")
+
+    request.session.clear()
+    request.session["user_id"] = oidc_user_id(settings["issuer"], subject)
+    return RedirectResponse("/app", status_code=303)
+
+
+@router.get("/auth/me")
+def authenticated_user(request: Request):
+    user_id = request.scope.get("session", {}).get("user_id")
+    return {"authenticated": bool(user_id)}
+
+
+@router.post("/auth/logout", status_code=204)
+def oidc_logout(request: Request):
+    if "session" in request.scope:
+        expected_origin = f"{request.url.scheme}://{request.url.netloc}"
+        if request.headers.get("origin") != expected_origin:
+            raise HTTPException(
+                status_code=403,
+                detail="Cross-origin session requests are not allowed.",
+            )
+        request.session.clear()
+    return Response(status_code=204)
+
+
+@router.delete("/account", status_code=204)
+def delete_account_data(
+    request: Request,
+    user_id: str = Depends(get_current_user),
+):
+    clear_user_data(user_id)
+    if "session" in request.scope:
+        request.session.clear()
+    return Response(status_code=204)
+
+
 @router.get("/health")
 def health_check():
     return {
@@ -116,6 +237,14 @@ def readiness_check():
     checks = {
         "database": False,
         "authentication": False,
+        "rate_limiter": False,
+        "live_job_sources": (
+            job_data_mode() != "live"
+            or bool(
+                os.environ.get("CAREERPILOT_GREENHOUSE_BOARDS")
+                or os.environ.get("CAREERPILOT_LEVER_SITES")
+            )
+        ),
         "gemini_api_key": bool(
             os.environ.get("GEMINI_API_KEY")
             or os.environ.get("GOOGLE_API_KEY")
@@ -123,16 +252,17 @@ def readiness_check():
     }
 
     try:
-        with connect():
-            checks["database"] = True
+        database_check()
+        checks["database"] = True
     except Exception:
         logger.exception("Readiness database check failed")
 
     try:
-        checks["authentication"] = bool(configured_api_keys())
+        checks["authentication"] = authentication_is_configured()
     except RuntimeError:
         logger.exception("Readiness authentication configuration is invalid")
 
+    checks["rate_limiter"] = rate_limit_backend_ready()
     ready = all(checks.values())
     return JSONResponse(
         content={"status": "ready" if ready else "not_ready", "checks": checks},
@@ -142,9 +272,10 @@ def readiness_check():
 
 @router.get("/meta")
 def application_metadata():
+    mode = job_data_mode()
     return {
-        "data_mode": DATA_MODE,
-        "data_notice": DEMO_DATA_NOTICE,
+        "data_mode": mode,
+        "data_notice": DEMO_DATA_NOTICE if mode == "demo" else LIVE_DATA_NOTICE,
     }
 
 
@@ -156,6 +287,8 @@ def get_jobs(
     experience: str | None = None,
     skills: str | None = None,
     remote: bool | None = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ):
     allowed_filters = {
         "role",
@@ -163,6 +296,8 @@ def get_jobs(
         "experience",
         "skills",
         "remote",
+        "limit",
+        "offset",
     }
     unknown_filters = set(request.query_params) - allowed_filters
     if unknown_filters:
@@ -178,7 +313,7 @@ def get_jobs(
         skills,
         remote,
     )):
-        return jobs
+        return list_jobs()[offset:offset + limit]
 
     try:
         return filter_jobs(
@@ -189,7 +324,7 @@ def get_jobs(
             if skills is not None
             else None,
             remote=remote,
-        )
+        )[offset:offset + limit]
     except ValueError as error:
         handle_tool_error(error)
 
@@ -205,6 +340,8 @@ def get_job(job_id: int):
 @router.post("/jobs/filter")
 def filter_job_list(request: JobFilterRequest):
     filters = request.model_dump(exclude_none=True)
+    limit = filters.pop("limit")
+    offset = filters.pop("offset")
 
     if not filters:
         raise HTTPException(
@@ -213,9 +350,53 @@ def filter_job_list(request: JobFilterRequest):
         )
 
     try:
-        return filter_jobs(**filters)
+        return filter_jobs(**filters)[offset:offset + limit]
     except ValueError as error:
         handle_tool_error(error)
+
+
+@router.post(
+    "/resume/analyze",
+    dependencies=[Depends(get_current_user)],
+)
+async def analyze_resume(file: UploadFile = File(...)):
+    try:
+        media_type = (file.content_type or "").partition(";")[0].strip().lower()
+        if media_type != "application/pdf":
+            raise HTTPException(
+                status_code=415,
+                detail="Only PDF files are supported.",
+            )
+        contents = await file.read(MAX_RESUME_UPLOAD_BYTES + 1)
+    finally:
+        await file.close()
+
+    if len(contents) > MAX_RESUME_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail="Resume PDF must be no larger than 5 MB.",
+        )
+
+    try:
+        resume_text = extract_text_from_pdf(contents)
+    except ResumeParsingError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+    skills = extract_skills(resume_text)
+    return {
+        "skills": skills,
+        "matches": match_jobs(skills),
+        "scoring_formula": (
+            "For each job: matched required skills / total required skills, "
+            "multiplied by 100 and rounded to the nearest integer."
+        ),
+        "data_mode": job_data_mode(),
+        "data_notice": (
+            DEMO_DATA_NOTICE
+            if job_data_mode() == "demo"
+            else LIVE_DATA_NOTICE
+        ),
+    }
 
 
 @router.get("/shortlist")
@@ -283,8 +464,12 @@ def chat_with_agent(
     return {
         "response": response,
         "conversation_id": str(conversation_id),
-        "data_mode": DATA_MODE,
-        "data_notice": DEMO_DATA_NOTICE,
+        "data_mode": job_data_mode(),
+        "data_notice": (
+            DEMO_DATA_NOTICE
+            if job_data_mode() == "demo"
+            else LIVE_DATA_NOTICE
+        ),
     }
 
 
@@ -299,9 +484,13 @@ def delete_chat_conversation(
 
 
 def create_app(cors_origins: list[str] | None = None) -> FastAPI:
-    database_path()
+    if not os.environ.get("CAREERPILOT_DATABASE_URL"):
+        database_path()
+    job_data_mode()
+    configure_logging()
     if os.environ.get("CAREERPILOT_API_KEYS"):
         configured_api_keys()
+    configured_oidc = oidc_settings()
 
     allowed_origins = (
         _cors_origins_from_environment()
@@ -312,26 +501,131 @@ def create_app(cors_origins: list[str] | None = None) -> FastAPI:
     application = FastAPI(
         title="CareerPilot API",
         description=(
-            "CareerPilot job search API. Current listings are fictional "
-            "demo data; see /meta and the X-CareerPilot-Data-Mode header."
+            "CareerPilot job search API. Review /meta and the "
+            "X-CareerPilot-Data-Mode header to identify listing sources."
         ),
         version="1.0.0",
     )
+    application.add_middleware(
+        RequestBodyLimitMiddleware,
+        path="/resume/analyze",
+        max_bytes=MAX_RESUME_UPLOAD_BYTES + 128 * 1024,
+    )
+    application.state.oidc_settings = configured_oidc
+    application.state.oauth = None
+    if configured_oidc:
+        oauth = OAuth()
+        oauth.register(
+            name="careerpilot",
+            server_metadata_url=(
+                configured_oidc["issuer"].rstrip("/")
+                + "/.well-known/openid-configuration"
+            ),
+            client_id=configured_oidc["client_id"],
+            client_secret=configured_oidc["client_secret"],
+            client_kwargs={"scope": "openid profile email"},
+        )
+        application.state.oauth = oauth
+        application.add_middleware(
+            SessionMiddleware,
+            secret_key=configured_oidc["session_secret"],
+            session_cookie="careerpilot_session",
+            same_site="lax",
+            https_only=os.environ.get("CAREERPILOT_ENV") == "production",
+        )
     application.include_router(router)
+    @application.get("/metrics", include_in_schema=False)
+    def metrics(request: Request):
+        expected_token = os.environ.get("CAREERPILOT_METRICS_TOKEN", "")
+        if not expected_token:
+            raise HTTPException(status_code=404, detail="Not found.")
+        authorization = request.headers.get("authorization", "")
+        scheme, separator, supplied_token = authorization.partition(" ")
+        if (
+            scheme.lower() != "bearer"
+            or not separator
+            or not secrets.compare_digest(
+                supplied_token.encode("utf-8"),
+                expected_token.encode("utf-8"),
+            )
+        ):
+            raise HTTPException(status_code=404, detail="Not found.")
+        return Response(
+            content=prometheus_response_body(),
+            media_type=CONTENT_TYPE_LATEST,
+        )
+
+    static_directory = Path(__file__).with_name("static")
+    application.mount(
+        "/static",
+        StaticFiles(directory=static_directory),
+        name="static",
+    )
+
+    @application.get("/app", include_in_schema=False)
+    def careerpilot_ui():
+        return FileResponse(static_directory / "index.html")
+
     application.add_middleware(
         CORSMiddleware,
         allow_origins=allowed_origins,
         allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
         expose_headers=["X-CareerPilot-Data-Mode"],
-        allow_credentials=False,
+        allow_credentials=bool(configured_oidc),
     )
 
     @application.middleware("http")
     async def add_data_mode_header(request, call_next):
         response = await call_next(request)
-        response.headers["X-CareerPilot-Data-Mode"] = DATA_MODE
+        response.headers["X-CareerPilot-Data-Mode"] = job_data_mode()
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self'; style-src 'self'; "
+            "img-src 'self' data:; connect-src 'self' "
+            + " ".join(allowed_origins)
+            + "; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; "
+            "form-action 'self'"
+        )
+        if os.environ.get("CAREERPILOT_ENV") == "production":
+            response.headers["Strict-Transport-Security"] = (
+                "max-age=31536000; includeSubDomains"
+            )
+        if request.url.path.startswith(("/shortlist", "/chat", "/resume", "/account")):
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Pragma"] = "no-cache"
         return response
+
+    @application.middleware("http")
+    async def observe_http_request(request, call_next):
+        request_id = new_request_id()
+        token = request_id_context.set(request_id)
+        started = perf_counter()
+        status = 500
+        try:
+            response = await call_next(request)
+            status = response.status_code
+            response.headers["X-Request-ID"] = request_id
+            logger.info(
+                "HTTP request completed",
+                extra={
+                    "http_method": request.method,
+                    "http_route": route_template(request.scope),
+                    "http_status": status,
+                    "http_duration_seconds": round(perf_counter() - started, 6),
+                },
+            )
+            return response
+        finally:
+            record_request(
+                request.method,
+                route_template(request.scope),
+                status,
+                perf_counter() - started,
+            )
+            request_id_context.reset(token)
 
     return application
 

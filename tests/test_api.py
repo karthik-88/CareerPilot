@@ -18,14 +18,32 @@ def client():
 
 
 def test_health_and_demo_data_metadata(client):
+    root = client.get("/")
     health = client.get("/health")
     metadata = client.get("/meta")
 
+    assert root.status_code == 200
+    assert root.json() == {
+        "application": "CareerPilot API",
+        "docs": "/docs",
+        "health": "/health",
+    }
     assert health.status_code == 200
     assert health.json()["status"] == "alive"
     assert health.headers["x-careerpilot-data-mode"] == "demo"
     assert metadata.json()["data_mode"] == "demo"
     assert "fictional" in metadata.json()["data_notice"]
+
+
+def test_careerpilot_ui_and_assets_are_served(client):
+    page = client.get("/app")
+    script = client.get("/static/app.js")
+
+    assert page.status_code == 200
+    assert "text/html" in page.headers["content-type"]
+    assert 'src="/static/app.js"' in page.text
+    assert script.status_code == 200
+    assert "Authorization" in script.text
 
 
 def test_readiness_endpoint(client):
@@ -34,6 +52,40 @@ def test_readiness_endpoint(client):
     assert response.status_code == 200
     assert response.json()["status"] == "ready"
     assert all(response.json()["checks"].values())
+
+
+def test_request_observability_and_protected_metrics(monkeypatch, client):
+    health = client.get("/health")
+    assert health.headers["x-request-id"]
+    assert health.headers["x-content-type-options"] == "nosniff"
+    assert health.headers["x-frame-options"] == "DENY"
+    assert client.get("/metrics").status_code == 404
+
+    monkeypatch.setenv("CAREERPILOT_METRICS_TOKEN", "metrics-secret-value")
+    metrics = client.get(
+        "/metrics",
+        headers={"Authorization": "Bearer metrics-secret-value"},
+    )
+
+    assert metrics.status_code == 200
+    assert "careerpilot_http_requests_total" in metrics.text
+
+
+def test_job_pagination_is_bounded(client):
+    response = client.get("/jobs?limit=2&offset=1")
+
+    assert response.status_code == 200
+    assert len(response.json()) == 2
+    assert client.get("/jobs?limit=101").status_code == 422
+
+
+def test_account_data_can_be_deleted(client):
+    client.post("/shortlist/101")
+
+    response = client.delete("/account")
+
+    assert response.status_code == 204
+    assert client.get("/shortlist").json() == []
 
 
 def test_database_file_is_private(client):
@@ -255,6 +307,26 @@ def test_private_routes_require_bearer_token(client):
     assert response.status_code == 401
 
 
+def test_private_routes_reject_invalid_bearer_token(client):
+    client.headers["Authorization"] = "Bearer " + ("x" * 32)
+
+    response = client.get("/shortlist")
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Invalid bearer token."
+    assert response.headers["www-authenticate"] == "Bearer"
+
+
+def test_openapi_documents_bearer_authentication(client):
+    schema = client.get("/openapi.json").json()
+
+    assert schema["components"]["securitySchemes"]["HTTPBearer"] == {
+        "type": "http",
+        "scheme": "bearer",
+    }
+    assert {"HTTPBearer": []} in schema["paths"]["/shortlist"]["get"]["security"]
+
+
 def test_cors_preflight_allows_configured_origin(client):
     response = client.options(
         "/chat",
@@ -296,8 +368,65 @@ def test_cors_rejects_origins_with_paths():
 def test_app_startup_rejects_invalid_api_key_configuration(monkeypatch):
     monkeypatch.setenv("CAREERPILOT_API_KEYS", '{"short":"user-1"}')
 
-    with pytest.raises(RuntimeError, match="tokens of at least 32"):
+    with pytest.raises(RuntimeError, match="tokens of 32-512 ASCII"):
         api.create_app(cors_origins=[])
+
+
+def test_app_startup_rejects_api_key_over_maximum_length(monkeypatch):
+    token = "x" * 513
+    monkeypatch.setenv(
+        "CAREERPILOT_API_KEYS",
+        '{"' + token + '":"user-1"}',
+    )
+
+    with pytest.raises(RuntimeError, match="tokens of 32-512 ASCII"):
+        api.create_app(cors_origins=[])
+
+
+def test_oidc_session_authentication_and_csrf_protection(monkeypatch):
+    monkeypatch.setenv("CAREERPILOT_OIDC_ISSUER", "https://identity.example")
+    monkeypatch.setenv("CAREERPILOT_OIDC_CLIENT_ID", "client-id")
+    monkeypatch.setenv("CAREERPILOT_OIDC_CLIENT_SECRET", "client-secret")
+    monkeypatch.setenv("CAREERPILOT_SESSION_SECRET", "s" * 40)
+    application = api.create_app(cors_origins=["https://frontend.example"])
+
+    class FakeOidcClient:
+        async def authorize_access_token(self, request):
+            return {"userinfo": {"sub": "subject-123"}}
+
+    class FakeOAuth:
+        careerpilot = FakeOidcClient()
+
+    application.state.oauth = FakeOAuth()
+    with TestClient(application) as oidc_client:
+        callback = oidc_client.get("/auth/callback")
+        assert callback.status_code == 200
+        assert oidc_client.get("/auth/me").json()["authenticated"] is True
+        assert oidc_client.get("/shortlist").status_code == 200
+        assert oidc_client.post("/auth/logout").status_code == 403
+        assert oidc_client.delete(
+            "/account",
+            headers={"Origin": "http://testserver"},
+        ).status_code == 204
+        assert oidc_client.get("/auth/me").json()["authenticated"] is False
+
+
+def test_oidc_bearer_tokens_use_verified_subject(monkeypatch, client):
+    monkeypatch.setenv("CAREERPILOT_OIDC_ISSUER", "https://identity.example")
+    monkeypatch.setenv("CAREERPILOT_OIDC_CLIENT_ID", "client-id")
+    monkeypatch.setenv("CAREERPILOT_OIDC_CLIENT_SECRET", "client-secret")
+    monkeypatch.setenv("CAREERPILOT_SESSION_SECRET", "s" * 40)
+    monkeypatch.setattr(
+        "app.auth_oidc.verify_oidc_bearer_token",
+        lambda token, settings: "https://identity.example|subject-123",
+    )
+
+    response = client.get(
+        "/shortlist",
+        headers={"Authorization": "Bearer external-oidc-jwt"},
+    )
+
+    assert response.status_code == 200
 
 
 def test_private_routes_return_503_without_auth_configuration(

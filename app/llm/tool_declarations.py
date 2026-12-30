@@ -4,7 +4,7 @@ from google.genai import types
 
 search_jobs_declaration = types.FunctionDeclaration(
     name="search_jobs",
-    description="Search fictional sample jobs by role and location.",
+    description="Search available job listings by role and location.",
     parameters=types.Schema(
         type=types.Type.OBJECT,
         properties={
@@ -18,7 +18,7 @@ search_jobs_declaration = types.FunctionDeclaration(
 
 get_job_details_declaration = types.FunctionDeclaration(
     name="get_job_details",
-    description="Retrieve a fictional sample job using its job ID.",
+    description="Retrieve a job listing using its job ID.",
     parameters=types.Schema(
         type=types.Type.OBJECT,
         properties={
@@ -32,7 +32,7 @@ get_job_details_declaration = types.FunctionDeclaration(
 filter_jobs_declaration = types.FunctionDeclaration(
     name="filter_jobs",
     description=(
-        "Filter fictional sample jobs by role, location, experience, "
+        "Filter available job listings by role, location, experience, "
         "skills and remote preference. All supplied criteria must match."
     ),
     parameters=types.Schema(

@@ -1,0 +1,86 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: careerpilot
+      POSTGRES_USER: careerpilot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U careerpilot -d careerpilot"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  api:
+    build: .
+    env_file: ${CAREERPILOT_ENV_FILE:-.env}
+    environment:
+      CAREERPILOT_ENV: production
+      CAREERPILOT_LOG_FORMAT: json
+      CAREERPILOT_AUTO_CREATE_SCHEMA: "false"
+      CAREERPILOT_DATABASE_URL: postgresql+psycopg://careerpilot:${POSTGRES_PASSWORD}@postgres:5432/careerpilot
+      CAREERPILOT_REDIS_URL: redis://redis:6379/0
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+
+  jobs-sync:
+    build: .
+    env_file: ${CAREERPILOT_ENV_FILE:-.env}
+    entrypoint: ["sh", "./scripts/worker-entrypoint.sh"]
+    environment:
+      CAREERPILOT_AUTO_CREATE_SCHEMA: "false"
+      CAREERPILOT_DATABASE_URL: postgresql+psycopg://careerpilot:${POSTGRES_PASSWORD}@postgres:5432/careerpilot
+      CAREERPILOT_WORKER_KIND: jobs
+    depends_on:
+      api:
+        condition: service_healthy
+    profiles: ["live-jobs"]
+    restart: unless-stopped
+
+  maintenance:
+    build: .
+    env_file: ${CAREERPILOT_ENV_FILE:-.env}
+    entrypoint: ["sh", "./scripts/worker-entrypoint.sh"]
+    environment:
+      CAREERPILOT_AUTO_CREATE_SCHEMA: "false"
+      CAREERPILOT_DATABASE_URL: postgresql+psycopg://careerpilot:${POSTGRES_PASSWORD}@postgres:5432/careerpilot
+      CAREERPILOT_WORKER_KIND: maintenance
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:

@@ -6,12 +6,25 @@ from google.genai import types
 from app.llm.gemini_client import _get_client, get_model_name
 from app.llm.tool_declarations import job_search_tool
 from app.llm.prompts import CAREERPILOT_SYSTEM_INSTRUCTION
+from app.data.job_repository import job_data_mode
 from app.tools.tool_executor import execute_tool
 
 logger = logging.getLogger(__name__)
 
 MAX_ITERATIONS = 5
 MAX_TOOL_CALLS = 10
+
+
+def _job_data_notice():
+    if job_data_mode() == "demo":
+        return (
+            "NOTE: These are fictional sample job listings for testing "
+            "purposes only. They are not real vacancies.\n\n"
+        )
+    return (
+        "NOTE: These listings come from public job boards. Verify current "
+        "availability and details on the employer's job page.\n\n"
+    )
 
 
 def run_agent(prompt, *, user_id=None, history=None):
@@ -71,11 +84,7 @@ def run_agent(prompt, *, user_id=None, history=None):
             )
 
             if tool_executed:
-                return (
-                    "NOTE: These are fictional sample job listings "
-                    "for testing purposes only. They are not real vacancies.\n\n"
-                    + final_text
-                )
+                return _job_data_notice() + final_text
 
             return final_text
 
@@ -123,7 +132,6 @@ def run_agent(prompt, *, user_id=None, history=None):
 
             tool_call_count += 1
             logger.info("Function selected: %s", function_name)
-            logger.debug("Function arguments: %s", arguments)
 
             try:
                 if user_id is None:
@@ -195,10 +203,6 @@ def run_agent(prompt, *, user_id=None, history=None):
     )
 
     if tool_executed:
-        return (
-            "NOTE: These are fictional sample job listings "
-            "for testing purposes only. They are not real vacancies.\n\n"
-            + limit_message
-        )
+        return _job_data_notice() + limit_message
 
     return limit_message
